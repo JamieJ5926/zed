@@ -260,6 +260,7 @@ pub(crate) unsafe fn platform_input_from_native(
                     NSEventPhase::NSEventPhaseMayBegin | NSEventPhase::NSEventPhaseBegan => {
                         TouchPhase::Started
                     }
+                    NSEventPhase::NSEventPhaseCancelled => TouchPhase::Cancelled,
                     NSEventPhase::NSEventPhaseEnded => TouchPhase::Ended,
                     _ => TouchPhase::Moved,
                 };

@@ -10,10 +10,10 @@ use block::ConcreteBlock;
 use cocoa::{
     appkit::{
         NSApplication, NSBackingStoreBuffered, NSColor, NSEvent, NSEventModifierFlags, NSEventType,
-        NSFilenamesPboardType, NSPasteboard, NSRequestUserAttentionType, NSScreen, NSView,
-        NSViewHeightSizable, NSViewWidthSizable, NSVisualEffectMaterial, NSVisualEffectState,
-        NSVisualEffectView, NSWindow, NSWindowCollectionBehavior, NSWindowOcclusionState,
-        NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility,
+        NSFilenamesPboardType, NSPasteboard, NSRequestUserAttentionType, NSScreen, NSTouchPhase,
+        NSView, NSViewHeightSizable, NSViewWidthSizable, NSVisualEffectMaterial,
+        NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowCollectionBehavior,
+        NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility,
     },
     base::{id, nil},
     foundation::{
@@ -24,13 +24,13 @@ use cocoa::{
 };
 use dispatch2::DispatchQueue;
 use gpui::{
-    AnyWindowHandle, BackgroundExecutor, Bounds, Capslock, CursorStyle, ExternalDragPayload,
-    ExternalPaths, FileDropEvent, ForegroundExecutor, KeyDownEvent, Keystroke, Modifiers,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
-    PromptButton, PromptLevel, RequestFrameOptions, SharedString, Size, SystemWindowTab,
-    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowKind,
-    WindowParams, point, px, size,
+    AnyWindowHandle, BackgroundExecutor, Bounds, Capslock, ContactClusterEvent, CursorStyle,
+    ExternalDragPayload, ExternalPaths, FileDropEvent, ForegroundExecutor, KeyDownEvent, Keystroke,
+    Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
+    Point, PromptButton, PromptLevel, RequestFrameOptions, SharedString, Size, SystemWindowTab,
+    TouchPhase, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
+    WindowKind, WindowParams, point, px, size,
 };
 #[cfg(any(test, feature = "test-support"))]
 use image::RgbaImage;
@@ -75,7 +75,6 @@ use std::{
 };
 
 const WINDOW_STATE_IVAR: &str = "windowState";
-
 static mut WINDOW_CLASS: *const Class = ptr::null();
 static mut PANEL_CLASS: *const Class = ptr::null();
 static mut VIEW_CLASS: *const Class = ptr::null();
@@ -103,6 +102,9 @@ const NSTrackingInVisibleRect: NSUInteger = 0x200;
 const NSWindowAnimationBehaviorUtilityWindow: NSInteger = 4;
 #[allow(non_upper_case_globals)]
 const NSViewLayerContentsRedrawDuringViewResize: NSInteger = 2;
+// cocoa-rs doesn't export NSTouchTypeMask; indirect is the trackpad bit.
+#[allow(non_upper_case_globals)]
+const NSTouchTypeIndirect: NSUInteger = 1 << 1;
 // https://developer.apple.com/documentation/appkit/nsdragoperation
 type NSDragOperation = NSUInteger;
 #[allow(non_upper_case_globals)]
@@ -135,6 +137,22 @@ unsafe fn build_classes() {
             let mut decl = ClassDecl::new("GPUIView", class!(NSView)).unwrap();
             decl.add_ivar::<*mut c_void>(WINDOW_STATE_IVAR);
             decl.add_method(sel!(dealloc), dealloc_view as extern "C" fn(&Object, Sel));
+            decl.add_method(
+                sel!(touchesBeganWithEvent:),
+                handle_touches_began as extern "C" fn(&Object, Sel, id),
+            );
+            decl.add_method(
+                sel!(touchesMovedWithEvent:),
+                handle_touches_moved as extern "C" fn(&Object, Sel, id),
+            );
+            decl.add_method(
+                sel!(touchesEndedWithEvent:),
+                handle_touches_ended as extern "C" fn(&Object, Sel, id),
+            );
+            decl.add_method(
+                sel!(touchesCancelledWithEvent:),
+                handle_touches_cancelled as extern "C" fn(&Object, Sel, id),
+            );
 
             decl.add_method(
                 sel!(performKeyEquivalent:),
@@ -892,6 +910,8 @@ impl MacWindow {
             let native_view: id = msg_send![VIEW_CLASS, alloc];
             let native_view = NSView::initWithFrame_(native_view, NSView::bounds(content_view));
             assert!(!native_view.is_null());
+            let _: () = msg_send![native_view, setAllowedTouchTypes: NSTouchTypeIndirect];
+            let _: () = msg_send![native_view, setWantsRestingTouches: YES];
 
             let mut window = Self(Arc::new(Mutex::new(MacWindowState {
                 handle,
@@ -2120,6 +2140,89 @@ extern "C" fn dealloc_view(this: &Object, _: Sel) {
     unsafe {
         drop_window_state(this);
         let _: () = msg_send![super(this, class!(NSView)), dealloc];
+    }
+}
+
+unsafe fn emit_contact_cluster(view: &Object, event: id, phase: TouchPhase) {
+    unsafe {
+        let touching = event.touchesMatchingPhase_inView_(
+            NSTouchPhase::NSTouchPhaseTouching,
+            view as *const Object as id,
+        );
+        let mut touching_count: u8 = 0;
+        let mut resting_count: u8 = 0;
+        let mut active_sum = 0.0f32;
+        let mut active_count: u8 = 0;
+        let mut all_sum = 0.0f32;
+        if !touching.is_null() {
+            let all_touches: id = msg_send![touching, allObjects];
+            if !all_touches.is_null() {
+                let count: usize = msg_send![all_touches, count];
+                touching_count = u8::try_from(count).unwrap_or(u8::MAX);
+                for index in 0..count {
+                    let touch: id = msg_send![all_touches, objectAtIndex: index];
+                    if touch.is_null() {
+                        continue;
+                    }
+                    let is_resting: BOOL = msg_send![touch, isResting];
+                    let pos: NSPoint = msg_send![touch, normalizedPosition];
+                    let x = pos.x as f32;
+                    all_sum += x;
+                    if is_resting == YES {
+                        resting_count = resting_count.saturating_add(1);
+                    } else {
+                        active_sum += x;
+                        active_count = active_count.saturating_add(1);
+                    }
+                }
+            }
+        }
+        let centroid_x = if active_count >= 2 {
+            Some(active_sum / f32::from(active_count))
+        } else if touching_count > 0 {
+            Some(all_sum / f32::from(touching_count))
+        } else {
+            None
+        };
+        let cluster = ContactClusterEvent {
+            phase,
+            touching_count,
+            resting_count,
+            centroid_x,
+        };
+        let window_state = get_window_state(view);
+        let callback = {
+            let mut lock = window_state.lock();
+            lock.event_callback.take()
+        };
+        if let Some(mut callback) = callback {
+            callback(PlatformInput::ContactCluster(cluster));
+            window_state.lock().event_callback = Some(callback);
+        }
+    }
+}
+
+extern "C" fn handle_touches_began(this: &Object, _: Sel, event: id) {
+    unsafe {
+        emit_contact_cluster(this, event, TouchPhase::Started);
+    }
+}
+
+extern "C" fn handle_touches_moved(this: &Object, _: Sel, event: id) {
+    unsafe {
+        emit_contact_cluster(this, event, TouchPhase::Moved);
+    }
+}
+
+extern "C" fn handle_touches_ended(this: &Object, _: Sel, event: id) {
+    unsafe {
+        emit_contact_cluster(this, event, TouchPhase::Ended);
+    }
+}
+
+extern "C" fn handle_touches_cancelled(this: &Object, _: Sel, event: id) {
+    unsafe {
+        emit_contact_cluster(this, event, TouchPhase::Cancelled);
     }
 }
 

@@ -523,7 +523,6 @@ pub struct ScrollWheelEvent {
     /// The phase of the touch event.
     pub touch_phase: TouchPhase,
 }
-
 impl Sealed for ScrollWheelEvent {}
 impl InputEvent for ScrollWheelEvent {
     fn to_platform_input(self) -> PlatformInput {
@@ -531,6 +530,31 @@ impl InputEvent for ScrollWheelEvent {
     }
 }
 impl MouseEvent for ScrollWheelEvent {}
+
+/// A contact-cluster event from the platform.
+///
+/// Carries the current touching cluster. Not a scroll delta and never
+/// synthesized as a [`ScrollWheelEvent`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ContactClusterEvent {
+    /// The phase of the contact cluster.
+    pub phase: TouchPhase,
+    /// Number of currently touching contacts.
+    pub touching_count: u8,
+    /// Number of resting contacts among the touching set.
+    pub resting_count: u8,
+    /// Horizontal centroid of the cluster, when available.
+    pub centroid_x: Option<f32>,
+}
+
+impl Sealed for ContactClusterEvent {}
+impl InputEvent for ContactClusterEvent {
+    fn to_platform_input(self) -> PlatformInput {
+        PlatformInput::ContactCluster(self)
+    }
+}
+impl GestureEvent for ContactClusterEvent {}
+impl MouseEvent for ContactClusterEvent {}
 
 impl Deref for ScrollWheelEvent {
     type Target = Modifiers;
@@ -778,6 +802,8 @@ pub enum PlatformInput {
     MouseExited(MouseExitEvent),
     /// The scroll wheel was used.
     ScrollWheel(ScrollWheelEvent),
+    /// A contact cluster changed.
+    ContactCluster(ContactClusterEvent),
     /// A pinch gesture was performed.
     Pinch(PinchEvent),
     /// Files were dragged and dropped onto the window.
@@ -798,6 +824,7 @@ impl PlatformInput {
             PlatformInput::MousePressure(event) => Some(event),
             PlatformInput::MouseExited(event) => Some(event),
             PlatformInput::ScrollWheel(event) => Some(event),
+            PlatformInput::ContactCluster(event) => Some(event),
             PlatformInput::Pinch(event) => Some(event),
             PlatformInput::FileDrop(event) => Some(event),
             PlatformInput::Touch(_) => None,
@@ -815,6 +842,7 @@ impl PlatformInput {
             PlatformInput::MousePressure(_) => None,
             PlatformInput::MouseExited(_) => None,
             PlatformInput::ScrollWheel(_) => None,
+            PlatformInput::ContactCluster(_) => None,
             PlatformInput::Pinch(_) => None,
             PlatformInput::FileDrop(_) => None,
             PlatformInput::Touch(_) => None,
