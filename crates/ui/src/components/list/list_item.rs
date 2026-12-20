@@ -439,17 +439,21 @@ impl RenderOnce for ListItem {
                     )
                     .when(self.end_slot.is_some(), |this| this.justify_between())
                     .map(|this| match self.end_slot_visibility {
-                        EndSlotVisibility::Always if let Some(end_slot) = self.end_slot => {
-                            this.child(h_flex().flex_shrink_1().overflow_hidden().child(end_slot))
-                        }
-                        EndSlotVisibility::OnHover if let Some(end_slot) = self.end_slot => this
-                            .child(
+                        EndSlotVisibility::Always => match self.end_slot {
+                            Some(end_slot) => this
+                                .child(h_flex().flex_shrink_1().overflow_hidden().child(end_slot)),
+                            None => this,
+                        },
+                        EndSlotVisibility::OnHover => match self.end_slot {
+                            Some(end_slot) => this.child(
                                 h_flex()
                                     .flex_shrink_1()
                                     .overflow_hidden()
                                     .visible_on_hover("list_item")
                                     .child(end_slot),
                             ),
+                            None => this,
+                        },
                         EndSlotVisibility::SwapOnHover(hover_slot) => this.child(
                             h_flex()
                                 .relative()
@@ -467,7 +471,6 @@ impl RenderOnce for ListItem {
                                     )
                                 }),
                         ),
-                        _ => this,
                     }),
             )
     }
